@@ -21,6 +21,12 @@ core-*-python-*
 .DS_Store
 __MACOSX/
 
+# Local training artifacts and datasets
+mytrain/datasets/
+safetensors/
+test/img/
+test/output/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

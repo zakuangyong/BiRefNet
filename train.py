@@ -2,6 +2,7 @@ import os
 import datetime
 from contextlib import nullcontext
 import argparse
+import re
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -17,6 +18,11 @@ from utils import Logger, AverageMeter, set_seed, check_state_dict
 from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import init_process_group, destroy_process_group
+
+try:
+    from safetensors.torch import load_file as safe_load_file
+except ImportError:
+    safe_load_file = None
 
 
 parser = argparse.ArgumentParser(description='')
@@ -59,8 +65,10 @@ else:
     else:
         device = config.device
 
+device_seed_offset = device if isinstance(device, int) else 0
+
 if config.rand_seed:
-    set_seed(config.rand_seed + device)
+    set_seed(config.rand_seed + device_seed_offset)
 
 epoch_st = 1
 # make dir for ckpt
@@ -104,6 +112,15 @@ def init_data_loaders(to_be_distributed):
     return train_loader
 
 
+def load_checkpoint_state_dict(ckpt_path):
+    ckpt_ext = os.path.splitext(ckpt_path)[1].lower()
+    if ckpt_ext == '.safetensors':
+        if safe_load_file is None:
+            raise ImportError("Please install `safetensors` to load .safetensors checkpoints.")
+        return safe_load_file(ckpt_path, device='cpu')
+    return torch.load(ckpt_path, map_location='cpu', weights_only=True)
+
+
 def init_models_optimizers(epochs, to_be_distributed):
     # Init models
     if config.model == 'BiRefNet':
@@ -114,11 +131,16 @@ def init_models_optimizers(epochs, to_be_distributed):
     if args.resume:
         if os.path.isfile(args.resume):
             logger.info("=> loading checkpoint '{}'".format(args.resume))
-            state_dict = torch.load(args.resume, map_location='cpu', weights_only=True)
+            state_dict = load_checkpoint_state_dict(args.resume)
             state_dict = check_state_dict(state_dict)
             model.load_state_dict(state_dict)
             global epoch_st
-            epoch_st = int(args.resume.rstrip('.pth').split('epoch_')[-1]) + 1
+            match = re.search(r'epoch_(\d+)', os.path.basename(args.resume))
+            if match:
+                epoch_st = int(match.group(1)) + 1
+            else:
+                epoch_st = 1
+                logger.info("=> no epoch index found in checkpoint name, start training from epoch 1")
         else:
             logger.info("=> no checkpoint found at '{}'".format(args.resume))
     if not args.use_accelerate:

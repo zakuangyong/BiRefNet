@@ -1,23 +1,27 @@
 import os
 import math
+import torch
 
 
 class Config():
     def __init__(self) -> None:
+        has_cuda = torch.cuda.is_available()
+
         # Main active settings
-        self.batch_size = 8                                     # Multi-GPU+BF16 training for 76GB / 62GB, without/with compile, on each A100.
-        self.compile = True                                     # 1. PyTorch<=2.0.1 has an inherent CPU memory leak problem; 2.0.1<PyTorch<2.5.0 cannot successfully compile.
-        self.mixed_precision = ['no', 'fp16', 'bf16', 'fp8'][2] # 2. FP8 doesn't show acceleration in the torch.compile mode.
-        self.SDPA_enabled = True                                # H200x1 + compile==True.  None: 43GB + 14s, math: 43GB + 15s, mem_eff: 35GB + 15s.
+        self.batch_size = 2                                    # Use batch_size=1 first for MainCar fine-tuning under limited memory.
+        self.compile = has_cuda                                 # 1. PyTorch<=2.0.1 has an inherent CPU memory leak problem; 2.0.1<PyTorch<2.5.0 cannot successfully compile.
+        self.mixed_precision = ['no', 'fp16', 'bf16', 'fp8'][2] if has_cuda else 'no' # 2. FP8 doesn't show acceleration in the torch.compile mode.
+        self.SDPA_enabled = has_cuda                            # H200x1 + compile==True.  None: 43GB + 14s, math: 43GB + 15s, mem_eff: 35GB + 15s.
                                                                 # H200x1 + compile==False. None: 54GB + 25s, math: 51GB + 26s, mem_eff: 40GB + 25s.
 
         # PATH settings
-        # Make up your file system as: SYS_HOME_DIR/codes/dis/BiRefNet, SYS_HOME_DIR/datasets/dis/xx, SYS_HOME_DIR/weights/xx
-        self.sys_home_dir = [os.path.expanduser('~'), '/workspace'][1]   # Default, custom
-        self.data_root_dir = os.path.join(self.sys_home_dir, 'datasets/dis')
+        # By default, use the local training dataset exported under the project folder.
+        project_root = os.path.dirname(os.path.abspath(__file__))
+        self.sys_home_dir = os.path.expanduser('~')
+        self.data_root_dir = os.path.join(project_root, 'mytrain', 'datasets')
 
         # TASK settings
-        self.task = ['DIS5K', 'COD', 'HRSOD', 'General', 'General-2K', 'Matting'][0]
+        self.task = ['DIS5K', 'COD', 'HRSOD', 'General', 'General-2K', 'Matting', 'MainCar'][6]
         self.testsets = {
             # Benchmarks
             'DIS5K': ','.join(['DIS-VD', 'DIS-TE1', 'DIS-TE2', 'DIS-TE3', 'DIS-TE4'][:1]),
@@ -27,6 +31,7 @@ class Config():
             'General': ','.join(['DIS-VD', 'TE-P3M-500-NP']),
             'General-2K': ','.join(['DIS-VD', 'TE-P3M-500-NP']),
             'Matting': ','.join(['TE-P3M-500-NP', 'TE-AM-2k']),
+            'MainCar': 'MainCar-VAL',
         }[self.task]
         datasets_all = '+'.join([ds for ds in (os.listdir(os.path.join(self.data_root_dir, self.task)) if os.path.isdir(os.path.join(self.data_root_dir, self.task)) else []) if ds not in self.testsets.split(',')])
         self.training_set = {
@@ -36,10 +41,11 @@ class Config():
             'General': datasets_all,
             'General-2K': datasets_all,
             'Matting': datasets_all,
+            'MainCar': 'MainCar-TR',
         }[self.task]
 
         # Data settings
-        self.size = (1024, 1024) if self.task not in ['General-2K'] else (2560, 1440)   # wid, hei. Can be overwritten by dynamic_size in training.
+        self.size = (768, 768) if self.task not in ['General-2K'] else (2560, 1440)   # wid, hei. Lower default size for cheaper MainCar fine-tuning.
         self.dynamic_size = [None, ((512-256, 2048+256), (512-256, 2048+256))][0]    # wid, hei. It might cause errors in using compile.
         self.background_color_synthesis = False             # whether to use pure bg color to replace the original backgrounds.
 
@@ -71,6 +77,7 @@ class Config():
                 'General': -20,
                 'General-2K': -20,
                 'Matting': -10,
+                'MainCar': -20,
             }[self.task]
         ][1]    # choose 0 to skip
         self.lr = (1e-4 if 'DIS5K' in self.task else 1e-5) * math.sqrt(self.batch_size / 4)     # DIS needs high lr to converge faster. Adapt the lr linearly
@@ -89,7 +96,7 @@ class Config():
             'dino_v3_7b', 'dino_v3_h_plus', 'dino_v3_l',
             'dino_v3_b', 'dino_v3_s_plus', 'dino_v3_s',
         ][3]
-        self.freeze_bb = 'dino_v3' in self.bb
+        self.freeze_bb = True
         self.lateral_channels_in_collection = {
             'vgg16': [512, 512, 256, 128], 'vgg16bn': [512, 512, 256, 128], 'resnet50': [2048, 1024, 512, 256],
 
@@ -133,7 +140,7 @@ class Config():
                 'cnt': 5 * 0,
                 'structure': 5 * 0,
             }
-        elif self.task in ['General', 'General-2K']:
+        elif self.task in ['General', 'General-2K', 'MainCar']:
             self.lambdas_pix_last = {
                 'bce': 30 * 1,
                 'iou': 0.5 * 1,
@@ -193,7 +200,7 @@ class Config():
         self.only_S_MAE = False
 
         # others
-        self.device = [0, 'cpu'][0]     # .to(0) == .to('cuda:0')
+        self.device = 0 if has_cuda else 'cpu'     # .to(0) == .to('cuda:0')
 
         self.batch_size_valid = 1
         self.rand_seed = 7
